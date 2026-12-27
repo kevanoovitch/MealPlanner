@@ -16,7 +16,8 @@ public record PlannerState(long Revision, Draft Plan)
         command.CommandText = "SELECT Revision, Plan FROM PlannerState WHERE Id = 1";
         await using var row = await command.ExecuteReaderAsync();
         await row.ReadAsync();
-        return Results.Ok(new {
+        return Results.Ok(new
+        {
             revision = row.GetInt64(0),
             plan = row.IsDBNull(1) ? null : JsonSerializer.Deserialize<Draft>(row.GetString(1), JsonOptions)
         });
