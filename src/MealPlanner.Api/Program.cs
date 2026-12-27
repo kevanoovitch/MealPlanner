@@ -27,6 +27,8 @@ if (app.Configuration.GetValue<bool>("Database:ApplyMigrations"))
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
+app.MapGet("/api/planner-state", PlannerState.Read);
+app.MapPut("/api/planner-state", PlannerState.Save);
 
 app.MapGet(
     "/api/ingredients",

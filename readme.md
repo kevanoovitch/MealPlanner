@@ -26,8 +26,8 @@ docker compose up -d --build
 Open http://localhost:8080.
 
 The database is stored in the Docker volume and persists when the
-container is stopped or replaced. Daily nutrition targets stay in
-your browser.
+container is stopped or replaced. The current meals and daily targets autosave
+to the same SQLite database. See [Pi migration and backups](docs/pi.md).
 
 Stop:
 

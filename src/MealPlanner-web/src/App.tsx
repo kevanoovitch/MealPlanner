@@ -401,6 +401,12 @@ function App() {
     }
     return initialTargets
   })
+  const revision = useRef(0)
+  const writing = useRef(false)
+  const [savedDraft, setSavedDraft] = useState('')
+  const [saveError, setSaveError] = useState('')
+  const draft = JSON.stringify({ version: 1, dailyTargets, meals })
+
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   const displayedMeals = meals.map((meal) => ({
@@ -478,9 +484,10 @@ function App() {
 
     async function loadCatalogs() {
       try {
-        const [ingredientData, recipeData] = await Promise.all([
+        const [ingredientData, recipeData, response] = await Promise.all([
           getIngredients(controller.signal),
           getRecipes(controller.signal),
+          fetch('/api/planner-state', { signal: controller.signal, cache: 'no-store' }),
         ])
 
         if (
@@ -499,6 +506,19 @@ function App() {
 
 
         if (!controller.signal.aborted) {
+          if (!response.ok) throw new Error('Could not load planner state.')
+          const { revision: current, plan } = await response.json()
+          if (controller.signal.aborted) return
+          if (!Number.isSafeInteger(current) || current < 0 ||
+            (current === 0 ? plan !== null : !isExportedMealPlan(plan))) {
+            throw new Error('Invalid planner state. No changes were saved.')
+          }
+          revision.current = current
+          if (plan) {
+            setMeals(plan.meals)
+            setDailyTargets(plan.dailyTargets)
+            setSavedDraft(JSON.stringify({ version: 1, dailyTargets: plan.dailyTargets, meals: plan.meals }))
+          }
           setIngredients(ingredientData)
           setRecipeCatalog(recipeData)
         }
@@ -840,25 +860,43 @@ function App() {
     0,
   )
 
-  // ### Persistence of top bar values and settings ### 
+  // The legacy browser values seed an empty database only. Serialize writes
+  // so edits during a request are picked up after its revision is confirmed.
+  const [savingDraft, setSavingDraft] = useState(false)
+  const pending = savingDraft || draft !== savedDraft
+  useEffect(() => {
+    if (catalogsLoading || catalogsError || saveError || writing.current || draft === savedDraft) return
+    writing.current = true
+    setSavingDraft(true)
+    void fetch('/api/planner-state', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision: revision.current, plan: JSON.parse(draft) }),
+    }).then(response => {
+      if (response.status === 409) {
+        setSaveError('The server plan changed. Export your edits before reloading.')
+        return
+      }
+      if (response.status !== 204) throw new Error()
+      revision.current++
+      setSavedDraft(draft)
+    }).catch(() => {
+      setSaveError('Could not confirm save. Keep this tab open or export your plan.')
+    }).finally(() => {
+      writing.current = false
+      setSavingDraft(false)
+    })
+  }, [catalogsLoading, catalogsError, draft, savedDraft, saveError, savingDraft])
 
   useEffect(() => {
-    try {
-      localStorage.setItem('mealplanner.targets',
-        JSON.stringify(dailyTargets),
-      )
-    } catch {
-      console.warn('Could not save targets in this browser')
+    if (!pending || catalogsLoading || catalogsError) return
+    function warn(event: BeforeUnloadEvent) {
+      event.preventDefault()
+      event.returnValue = true
     }
-  })
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('mealplanner.meals', JSON.stringify(meals),)
-    } catch {
-      console.warn('Could not save meals in this browser.')
-    }
-  }, [meals])
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [pending, catalogsLoading, catalogsError])
 
   { /* Async add, create ingredient functions */ }
 
@@ -1103,6 +1141,10 @@ function App() {
   return (
     <main>
       <h1>Meal Planner</h1>
+      {saveError ? (
+        <p role="alert">{saveError} <button onClick={() => setSaveError('')}>Retry save</button>
+          <button onClick={exportMealPlan}>Export edits</button></p>
+      ) : <small role="status">{pending ? 'Saving…' : 'Saved to server'}</small>}
 
       { /* Navigation bar */}
 
