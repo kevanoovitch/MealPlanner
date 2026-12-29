@@ -232,6 +232,18 @@ function isSavedMealPlan(value: unknown): value is SavedMealPlan {
   )
 }
 
+type SaveFailure = { kind: 'conflict' } | { kind: 'unconfirmed', draft: string }
+
+async function readPlannerState(response: Response) {
+  if (!response.ok) throw new Error('Could not load planner state.')
+  const { revision, plan } = await response.json()
+  if (!Number.isSafeInteger(revision) || revision < 0 ||
+    (revision === 0 ? plan !== null : !isExportedMealPlan(plan))) {
+    throw new Error('Invalid planner state. No changes were saved.')
+  }
+  return { revision, plan }
+}
+
 function App() {
 
 
@@ -404,7 +416,8 @@ function App() {
   const revision = useRef(0)
   const writing = useRef(false)
   const [savedDraft, setSavedDraft] = useState('')
-  const [saveError, setSaveError] = useState('')
+  const [saveFailure, setSaveFailure] = useState<SaveFailure | null>(null)
+  const [checkingSave, setCheckingSave] = useState(false)
   const draft = JSON.stringify({ version: 1, dailyTargets, meals })
 
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -506,13 +519,8 @@ function App() {
 
 
         if (!controller.signal.aborted) {
-          if (!response.ok) throw new Error('Could not load planner state.')
-          const { revision: current, plan } = await response.json()
+          const { revision: current, plan } = await readPlannerState(response)
           if (controller.signal.aborted) return
-          if (!Number.isSafeInteger(current) || current < 0 ||
-            (current === 0 ? plan !== null : !isExportedMealPlan(plan))) {
-            throw new Error('Invalid planner state. No changes were saved.')
-          }
           revision.current = current
           if (plan) {
             setMeals(plan.meals)
@@ -863,9 +871,40 @@ function App() {
   // The legacy browser values seed an empty database only. Serialize writes
   // so edits during a request are picked up after its revision is confirmed.
   const [savingDraft, setSavingDraft] = useState(false)
-  const pending = savingDraft || draft !== savedDraft
+  const pending = savingDraft || saveFailure !== null || draft !== savedDraft
+
+  async function retrySave() {
+    if (checkingSave || saveFailure?.kind !== 'unconfirmed') return
+    setCheckingSave(true)
+    try {
+      // A lost response can mean the PUT already committed. Never resubmit
+      // over a different plan, even if the user edited again while offline.
+      const state = await readPlannerState(
+        await fetch('/api/planner-state', { cache: 'no-store' }),
+      )
+      if (state.revision !== revision.current) {
+        if (state.revision !== revision.current + 1 ||
+          JSON.stringify(state.plan) !== saveFailure.draft) {
+          setSaveFailure({ kind: 'conflict' })
+          return
+        }
+        revision.current = state.revision
+        setSavedDraft(saveFailure.draft)
+      }
+      // The effect will save only changes made since the confirmed draft.
+      setSaveFailure(null)
+    } catch {
+      // Keep the original failure and export option until we can verify.
+    } finally {
+      setCheckingSave(false)
+    }
+  }
+
   useEffect(() => {
-    if (catalogsLoading || catalogsError || saveError || writing.current || draft === savedDraft) return
+    // A fast response can release the ref before React runs the effect for
+    // the in-flight render. Wait for the settled state as well.
+    if (catalogsLoading || catalogsError || saveFailure || savingDraft ||
+      writing.current || draft === savedDraft) return
     writing.current = true
     setSavingDraft(true)
     void fetch('/api/planner-state', {
@@ -874,19 +913,19 @@ function App() {
       body: JSON.stringify({ revision: revision.current, plan: JSON.parse(draft) }),
     }).then(response => {
       if (response.status === 409) {
-        setSaveError('The server plan changed. Export your edits before reloading.')
+        setSaveFailure({ kind: 'conflict' })
         return
       }
       if (response.status !== 204) throw new Error()
       revision.current++
       setSavedDraft(draft)
     }).catch(() => {
-      setSaveError('Could not confirm save. Keep this tab open or export your plan.')
+      setSaveFailure({ kind: 'unconfirmed', draft })
     }).finally(() => {
       writing.current = false
       setSavingDraft(false)
     })
-  }, [catalogsLoading, catalogsError, draft, savedDraft, saveError, savingDraft])
+  }, [catalogsLoading, catalogsError, draft, savedDraft, saveFailure, savingDraft])
 
   useEffect(() => {
     if (!pending || catalogsLoading || catalogsError) return
@@ -1141,9 +1180,20 @@ function App() {
   return (
     <main>
       <h1>Meal Planner</h1>
-      {saveError ? (
-        <p role="alert">{saveError} <button onClick={() => setSaveError('')}>Retry save</button>
-          <button onClick={exportMealPlan}>Export edits</button></p>
+      {saveFailure ? (
+        <p role="alert">
+          {saveFailure.kind === 'conflict' ? (
+            'The server plan changed. Export your edits before reloading.'
+          ) : (
+            <>
+              Could not confirm save. Keep this tab open or export your plan.{' '}
+              <button disabled={checkingSave} onClick={() => void retrySave()}>
+                {checkingSave ? 'Checking save…' : 'Retry save'}
+              </button>
+            </>
+          )}{' '}
+          <button onClick={exportMealPlan}>Export edits</button>
+        </p>
       ) : <small role="status">{pending ? 'Saving…' : 'Saved to server'}</small>}
 
       { /* Navigation bar */}
