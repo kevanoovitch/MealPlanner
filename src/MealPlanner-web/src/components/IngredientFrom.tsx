@@ -9,9 +9,9 @@ type IngredientFromProps = {
 
 const nutrientFields = [
   { name: 'kcalPer100g', label: 'Calories (kcal)', max: undefined },
-  { name: 'proteinPer100g', label: 'Protein (g)', max: 100 },
-  { name: 'sugarPer100g', label: 'Sugar (g)', max: 100 },
   { name: 'fatPer100g', label: 'Fat (g)', max: 100 },
+  { name: 'sugarPer100g', label: 'Sugar (g)', max: 100 },
+  { name: 'proteinPer100g', label: 'Protein (g)', max: 100 },
 ] as const
 
 function IngredientForm({ onAdd, initialIngredient, }: IngredientFromProps) {
